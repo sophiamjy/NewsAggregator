@@ -33,6 +33,22 @@ def _fn(ds, is_trans):
     return (O_TRANS if is_trans else O_ORIG).replace("{date}", ds)
 
 
+def _translation_ratio(data):
+    """标题成功翻译（译文与原文不同）的比例，用于识别"接口全部失败但静默返回原文"的情况"""
+    total = changed = 0
+    for cn in data:
+        for dn in data[cn]:
+            for item in data[cn][dn]:
+                title = (getattr(item, "title", "") or "").strip()
+                if not title:
+                    continue
+                total += 1
+                title_zh = (getattr(item, "title_zh", "") or "").strip()
+                if title_zh and title_zh != title:
+                    changed += 1
+    return changed / total if total else 0.0
+
+
 def run(no_translate=False, no_content=False, no_html=False):
     if not no_content: no_content = not ENABLE_CONTENT_FETCH
     mode = TIME_WINDOW_MODE; set_window_mode(mode)
@@ -60,18 +76,52 @@ def run(no_translate=False, no_content=False, no_html=False):
         engine = TranslationEngine(preferred="google")
         if engine.available:
             data_t = translate_news_items(data, engine)
-            trans_md = generate_markdown(data_t, generation_time=now_beijing(), is_translated=True,
-                                         window_mode=mode, stats=stats, has_content=not no_content)
-            trans_file = write_markdown_file(trans_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, True), prepend=True)
-            logger.info("翻译: %s", trans_file)
-            if not no_html: write_html_file(trans_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, True), data=data_t)
-            bi_md = generate_markdown_bilingual(data_t, generation_time=now_beijing(),
-                                                window_mode=mode, stats=stats, has_content=not no_content)
-            write_markdown_file(bi_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=O_BI.replace("{date}", ds), prepend=True)
-            if not no_html: write_html_file(bi_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=O_BI.replace("{date}", ds), data=data_t)
+            ratio = _translation_ratio(data_t)
+            if ratio < 0.5:
+                logger.warning("翻译成功率过低 (%.0f%%)，视为翻译失败，跳过翻译输出（将发送原文）", ratio * 100)
+            else:
+                trans_md = generate_markdown(data_t, generation_time=now_beijing(), is_translated=True,
+                                             window_mode=mode, stats=stats, has_content=not no_content)
+                trans_file = write_markdown_file(trans_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, True), prepend=True)
+                logger.info("翻译: %s", trans_file)
+                if not no_html: write_html_file(trans_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, True), data=data_t)
+                bi_md = generate_markdown_bilingual(data_t, generation_time=now_beijing(),
+                                                    window_mode=mode, stats=stats, has_content=not no_content)
+                write_markdown_file(bi_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=O_BI.replace("{date}", ds), prepend=True)
+                if not no_html: write_html_file(bi_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=O_BI.replace("{date}", ds), data=data_t)
         else: logger.warning("Google 翻译不可用")
     logger.info("全部完成！")
     return {"orig": orig_file, "trans": trans_file, "stats": stats}
+
+
+def send_report_email(result):
+    """发送报告邮件：有翻译发翻译版，没有翻译则保底发原文版。"""
+    trans_file = result.get("trans")
+    orig_file = result.get("orig")
+
+    email_file = trans_file if (trans_file and os.path.exists(trans_file)) else None
+    subject = "每日中东中亚新闻-翻译"
+    prefix = ""
+    if email_file is None and orig_file and os.path.exists(orig_file):
+        email_file = orig_file
+        subject = "每日中东中亚新闻-原文（翻译不可用）"
+        prefix = "⚠️ 今日翻译服务不可用，以下为英文原文。\n\n"
+        logger.warning("无翻译文件，改为发送原文: %s", orig_file)
+
+    if not email_file:
+        logger.error("原文和翻译文件都不可用，跳过邮件")
+        return False
+
+    with open(email_file, "r", encoding="utf-8") as f: content = prefix + f.read()
+    if send_email(content, subject=subject,
+            sender_email=os.environ.get("EMAIL_USER", ""),
+            auth_code=os.environ.get("EMAIL_AUTH", ""),
+            to_email=os.environ.get("EMAIL_TO", ""),
+            to_email2=os.environ.get("EMAIL_CC", "")):
+        logger.info("邮件已发送 (%s)", os.path.basename(email_file))
+        return True
+    logger.warning("邮件发送失败")
+    return False
 
 
 if __name__ == "__main__":
@@ -82,16 +132,4 @@ if __name__ == "__main__":
     p.add_argument("--no-html", action="store_true")
     args = p.parse_args()
     result = run(no_translate=args.no_translate, no_content=args.no_content, no_html=args.no_html)
-
-    trans_file = result.get("trans")
-    if trans_file and os.path.exists(trans_file):
-        with open(trans_file, "r", encoding="utf-8") as f: content = f.read()
-        if send_email(content, subject=f"每日中东中亚新闻-翻译",
-                sender_email=os.environ.get("EMAIL_USER", ""),
-                auth_code=os.environ.get("EMAIL_AUTH", ""),
-                to_email=os.environ.get("EMAIL_TO", ""),
-                to_email2=os.environ.get("EMAIL_CC", "")):
-            logger.info("邮件已发送")
-        else: logger.warning("邮件发送失败")
-    else:
-        logger.info("无翻译文件, 跳过邮件")
+    send_report_email(result)
