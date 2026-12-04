@@ -28,6 +28,9 @@ O_ORIG = "每日中东中亚新闻_{date}_原文.md"
 O_TRANS = "每日中东中亚新闻_{date}_翻译.md"
 O_BI = "每日中东中亚新闻_{date}_对照.md"
 
+# Actions 里同一天重跑时覆盖旧报告，避免文件与邮件里堆叠多份；本地运行保持追加行为
+PREPEND_REPORTS = os.environ.get("GITHUB_ACTIONS") != "true"
+
 
 def _fn(ds, is_trans):
     return (O_TRANS if is_trans else O_ORIG).replace("{date}", ds)
@@ -66,7 +69,7 @@ def run(no_translate=False, no_content=False, no_html=False):
 
     orig_md = generate_markdown(data, generation_time=now_beijing(), is_translated=False,
                                 window_mode=mode, stats=stats, has_content=not no_content)
-    orig_file = write_markdown_file(orig_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, False), prepend=True)
+    orig_file = write_markdown_file(orig_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, False), prepend=PREPEND_REPORTS)
     logger.info("原文: %s", orig_file)
     if not no_html: write_html_file(orig_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, False), data=data)
 
@@ -82,12 +85,12 @@ def run(no_translate=False, no_content=False, no_html=False):
             else:
                 trans_md = generate_markdown(data_t, generation_time=now_beijing(), is_translated=True,
                                              window_mode=mode, stats=stats, has_content=not no_content)
-                trans_file = write_markdown_file(trans_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, True), prepend=True)
+                trans_file = write_markdown_file(trans_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, True), prepend=PREPEND_REPORTS)
                 logger.info("翻译: %s", trans_file)
                 if not no_html: write_html_file(trans_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=_fn(ds, True), data=data_t)
                 bi_md = generate_markdown_bilingual(data_t, generation_time=now_beijing(),
                                                     window_mode=mode, stats=stats, has_content=not no_content)
-                write_markdown_file(bi_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=O_BI.replace("{date}", ds), prepend=True)
+                write_markdown_file(bi_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=O_BI.replace("{date}", ds), prepend=PREPEND_REPORTS)
                 if not no_html: write_html_file(bi_md, _APP_DIR, output_dir=OUTPUT_DIR, output_file=O_BI.replace("{date}", ds), data=data_t)
         else: logger.warning("Google 翻译不可用")
     logger.info("全部完成！")
